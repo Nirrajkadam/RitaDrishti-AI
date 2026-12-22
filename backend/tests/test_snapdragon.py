@@ -272,3 +272,58 @@ def test_accelerator_qnn_backend_helper():
     from backend.app.ml.accelerator import _qnn_backend
     backend_lib = _qnn_backend()
     assert "QnnHtp" in backend_lib
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_auto_recovers_from_qnn_startup_failure(tmp_path, monkeypatch, cached):
+    """Simulate a driver error, then load the original model on a real CPU session."""
+    from pathlib import Path
+    from backend.app.ml import accelerator
+
+    model = Path("backend/app/ml/artifacts/onnx/model.fp32.onnx")
+    cache = tmp_path / "contexts"
+    context = cache / "model.fp32_ctx.onnx"
+    if cached:
+        cache.mkdir()
+        context.write_bytes(b"stale context")
+
+    cpu_session = accelerator.ort.InferenceSession
+    attempts = []
+
+    def open_session(path, sess_options, providers):
+        attempts.append(Path(path))
+        if providers == [CPU_EP]:
+            return cpu_session(path, sess_options=sess_options, providers=providers)
+        provider, options = providers[0]
+        assert provider == accelerator.QNN_EP
+        assert options["enable_htp_fp16_precision"] == "0"
+        if not cached:
+            assert sess_options.get_session_config_entry("ep.context_enable") == "1"
+            assert sess_options.get_session_config_entry("ep.context_file_path") == str(context)
+        raise RuntimeError("QNN driver unavailable")
+
+    monkeypatch.setattr(accelerator, "qnn_available", lambda: True)
+    monkeypatch.setattr(accelerator.ort, "InferenceSession", open_session)
+    session, info = accelerator.create_session(model, mode="auto", cache_dir=cache, fp16=False)
+    assert attempts == [context if cached else model, model]
+    assert session.get_providers() == [CPU_EP]
+    assert info.active_providers == (CPU_EP,)
+    assert info.npu_active is False
+    assert "QNN driver unavailable" in info.note
+
+    # A caller requiring the NPU must see the driver error without a CPU retry.
+    attempts.clear()
+    with pytest.raises(RuntimeError, match="QNN driver unavailable"):
+        accelerator.create_session(model, mode="npu", cache_dir=cache, fp16=False)
+    assert attempts == [context if cached else model]
+
+
+def test_unreadable_tokenizer_fails_before_inference(tmp_path, monkeypatch):
+    import sys
+    from backend.app.ml.onnx_engine import load_encoder
+
+    # The optional transformers fallback is absent in a minimal deployment.
+    monkeypatch.setitem(sys.modules, "transformers", None)
+    (tmp_path / "tokenizer.json").write_text("invalid JSON")
+    with pytest.raises(FileNotFoundError, match="Tokenizer definition"):
+        load_encoder(tmp_path)

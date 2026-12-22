@@ -90,3 +90,34 @@ async def test_review_repository_atomic_transaction(db_session):
     r, a = fetched_pair
     assert r.review_id == review_obj.review_id
     assert a.analysis_id == analysis_obj.analysis_id
+
+
+@pytest.mark.asyncio
+async def test_request_transaction_commits_or_rolls_back(db_session, monkeypatch):
+    """A later request sees successful writes but never a partially flushed one."""
+    from contextlib import asynccontextmanager
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from backend.app.core import database
+    from backend.app.db.models import CompanyModel
+
+    sessions = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr(database, "AsyncSessionLocal", sessions)
+    request = asynccontextmanager(database.get_db)
+
+    async with request() as session:
+        session.add(CompanyModel(name="Saved", domain="saved.example", industry="Retail"))
+
+    with pytest.raises(RuntimeError, match="request interrupted"):
+        async with request() as session:
+            session.add(CompanyModel(name="Partial", domain="partial.example", industry="Retail"))
+            await session.flush()
+            raise RuntimeError("request interrupted")
+
+    async with sessions() as reader:
+        domains = await reader.scalars(
+            select(CompanyModel.domain).where(
+                CompanyModel.domain.in_(["saved.example", "partial.example"])
+            )
+        )
+        assert domains.all() == ["saved.example"]
