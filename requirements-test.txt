@@ -1,4 +1,6 @@
 -r requirements.txt
 onnx>=1.15.0
 onnxruntime>=1.17.0
+tokenizers>=0.15.0
 pytest-cov>=4.1.0
+

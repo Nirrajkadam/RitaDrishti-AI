@@ -167,7 +167,15 @@ def test_tokenizer_json_load_encoder(tmp_path):
     from backend.app.ml.onnx_engine import load_encoder
     enc = load_encoder(tmp_path, max_len=128)
     ids, mask = enc("test")
-    assert ids.shape == (1, 128)
+    assert ids.shape == mask.shape == (1, 128)
+    assert ids.dtype == mask.dtype == np.int64
+    # "test" is the only ordinary token in this local WordPiece vocabulary.
+    assert ids[0, 0] == 5
+    assert mask[0, 0] == 1
+    assert not ids[0, 1:].any()
+    assert not mask[0, 1:].any()
+    unknown_ids, _ = enc("unseen")
+    assert unknown_ids[0, 0] == 1
 
 
 def test_accelerator_cache_dir_and_fp16(tmp_path):
@@ -249,14 +257,3 @@ def test_accelerator_qnn_backend_helper():
     from backend.app.ml.accelerator import _qnn_backend
     backend_lib = _qnn_backend()
     assert "QnnHtp" in backend_lib
-
-
-
-
-
-
-
-
-
-
-
