@@ -1,122 +1,62 @@
 # RitaDrishti-AI
-### Enterprise Trust Intelligence & Autonomous Risk Auditing Platform
 
-[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Next.js](https://img.shields.io/badge/Next.js-16.3.5-000000?style=flat-square&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](https://www.postgresql.org/)
-[![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[![CI status](https://github.com/Nirrajkadam/RitaDrishti-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Nirrajkadam/RitaDrishti-AI/actions/workflows/ci.yml)
 
----
+**Review analysis with FastAPI, PostgreSQL and Next.js**
 
-## Executive Overview
+RitaDrishti accepts a company review, masks sensitive text and scores the review for sentiment and signs of manipulation. It saves the review and its analysis together so a reader can retrieve both by review ID.
 
-**RitaDrishti-AI** is a validated prototype platform for AI-powered Trust Intelligence and Risk Auditing designed for enterprise risk assessment, fake review detection, and reputational auditing.
+[Review endpoint](backend/app/api/v1/endpoints/reviews.py) · [Database writes](backend/app/db/repositories.py) · [Integration tests](backend/tests/test_reviews_api.py) · [Model card](backend/app/ml/models/MODEL_CARD.md)
 
-The system ingests customer review text, executes regex PII sanitization (masking emails, phone numbers, credit cards, and SSNs), processes features through a trained **Scikit-Learn Machine Learning Pipeline** (`ColumnTransformer`: TF-IDF N-grams + 6 style features -> `LogisticRegression`), and persists records atomically in a relational database (`SQLite` for unit testing, `PostgreSQL` for production via SQLAlchemy 2.0 and Alembic).
+## Follow one review
 
----
+An authenticated client submits a review for an existing company to `POST /api/v1/reviews/analyze`. This excerpt from the integration test shows how the [sanitizer](backend/app/core/sanitizer.py) changes the text before scoring and storage.
 
-## Key Working Capabilities (Core Vertical Workflow)
+| Stage | Text excerpt |
+| --- | --- |
+| Submitted | `Contact john.doe@example.com for discounts.` |
+| Stored in both `raw_text` and `cleaned_text` | `Contact [EMAIL REDACTED] for discounts.` |
 
-| Layer | Technology | Functional Responsibility | Status |
-| :--- | :--- | :--- | :--- |
-| **Security & Authentication** | `pwdlib[argon2]`, `pyjwt` | Public rate-limited registration/login endpoints (`POST /auth/register`, `POST /auth/login`); Bearer JWT validation. | **Verified Prototype Layer** |
-| **Data Sanitization** | Python Regex Engine | Automated PII redaction (emails, phone numbers, payment details, SSNs) before persistence and ML processing. | **Verified Prototype Layer** |
-| **Fake Review ML Classifier** | `scikit-learn` Pipeline, `joblib` | Real probability scoring $[0.0, 1.0]$ combining TF-IDF vectorization with character case ratios, exclamation density, and lexical entropy. | **Verified Prototype Layer** |
-| **Relational Storage & Migration** | `SQLAlchemy` 2.0, `Alembic`, `asyncpg`, `aiosqlite` | Portable AsyncSession repositories with atomic multi-table transactions and versioned Alembic schema migrations. | **Verified Prototype Layer** |
-| **Frontend Applications** | `Next.js` 16 (App Router) & `Streamlit` | Modern web interface (Next.js) and interactive analytical dashboard (Streamlit). | **Verified Prototype Layer** |
-| **RAG & Multi-Agent Subsystems** | `Ollama` / `Qdrant` / `CrewAI` | Vector search, Llama 3 LLM copilot, and autonomous agent audit briefs (disabled by default via feature flags). | **Experimental (Flagged)** |
-| **NPU Hardware Acceleration** | ONNX Runtime QNN Execution Provider | On-device ONNX neural model acceleration for Snapdragon NPUs via `QNNExecutionProvider` / HTP backend. | **Experimental — QNN implementation available, hardware validation pending** |
+1. **Validate and redact.** The API checks the company ID and accepts ratings from 1 to 5. It masks text matching email, phone, card number and US Social Security number patterns.
+2. **Score.** The [scikit-learn pipeline](backend/app/ml/fake_review_engine.py) combines TF-IDF features with signals such as repeated punctuation and rating extremity. A score of 0.5 or higher sets `is_suspicious`. The [sentiment engine](backend/app/ml/sentiment_engine.py) calculates a separate sentiment score and label.
+3. **Write and retrieve.** SQLAlchemy writes both records in one transaction. The API returns HTTP 201 with `review` and `analysis` objects. Use `GET /api/v1/reviews/{review_id}` to fetch the stored pair.
 
----
+### Model limits
 
-## Verified End-to-End Vertical Workflow
+The baseline uses a small seed dataset for testing the pipeline. Treat a flag as a reason to review the text. The model card describes the training data and its limits.
 
-```text
-Authenticated User
-  ├──> POST /api/v1/auth/register & /login (Argon2 + PyJWT)
-  ├──> POST /api/v1/companies (Authenticated DB company record creation)
-  └──> POST /api/v1/reviews/analyze (Authenticated)
-        ├──> PII Redaction (`sanitize_text`: emails, phones, SSNs, credit cards)
-        ├──> ML Inference (`FakeReviewEngine`: ColumnTransformer + LogisticRegression)
-        ├──> Atomic DB Persistence (`ReviewRepository.create_review_with_analysis`)
-        └──> Returns { review: ReviewResponse, analysis: AIAnalysisResponse }
-```
+The optional [ONNX path](backend/app/ml/onnx_engine.py) reports the active execution provider. The bundled [model files](backend/app/ml/artifacts/onnx/checksums.sha256) share the same checksum. They support integration testing only. CPU tests do not establish Snapdragon NPU performance or model accuracy.
 
----
+## Run locally
 
-## Subsystem Feature Flags
+Use Docker Compose v2 and OpenSSL. For a fresh local database, generate credentials once and keep them in the same terminal session for subsequent starts.
 
-To prevent ungrounded mock responses, optional subsystems are strictly controlled via environment feature flags in `backend/app/config.py`:
-
-```ini
-ENABLE_CREWAI=false   # Toggles CrewAI Multi-Agent audit reports
-ENABLE_QDRANT=false   # Toggles Qdrant vector database search
-ENABLE_OLLAMA=false   # Toggles Ollama Llama 3 RAG AI Copilot
-ENABLE_NPU=false      # Toggles Snapdragon NPU hardware acceleration
-```
-*When disabled, endpoints return structured HTTP `503 Service Unavailable` errors with explicit service codes rather than synthetic fallbacks.*
-
----
-
-## Quickstart Guide
-
-### 1. Local Setup
 ```bash
-# Clone repository
 git clone https://github.com/Nirrajkadam/RitaDrishti-AI.git
 cd RitaDrishti-AI
-
-# Create and activate virtual environment
-python -m venv venv
-source venv/bin/activate  # On Windows: .\venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Run machine learning model training script
-python backend/app/ml/train_fake_review_model.py
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -hex 32)"
+docker compose -f compose.yaml up -d --build --wait postgres backend frontend
+curl --fail http://localhost:8000/readyz
 ```
 
-### 2. Run Database Migrations
+Open the [web app](http://localhost:3000) or [interactive API docs](http://localhost:8000/docs). The backend runs Alembic migrations on startup. The [default stack](compose.yaml) runs without Qdrant, Ollama or a dedicated accelerator.
+
+Run `docker compose -f compose.yaml down` to stop the services and keep the database volume.
+
+## Run the backend tests
+
+Use Python 3.11 from the repository root. The [test fixtures](backend/tests/conftest.py) drop tables after each test. Use a disposable database.
+
 ```bash
-alembic -c backend/alembic.ini upgrade head
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+export APP_ENV=testing
+export DATABASE_URL="sqlite+aiosqlite:///./ritadrishti-tests.db"
+python -m pytest backend/tests/test_reviews_api.py backend/tests/test_snapdragon.py -v
 ```
 
-### 3. Run Pytest Test Suite & Coverage
-```bash
-pytest backend/tests/ -v --cov=backend/app --cov-report=term-missing
-```
+[GitHub Actions](.github/workflows/ci.yml) runs the full backend suite with PostgreSQL 16 and an 85% coverage threshold including branches. Separate jobs audit and build the frontend and check that the Compose services start.
 
-### 4. Start API Gateway
-```bash
-python backend/app/main.py
-```
-- API Base URL: `http://localhost:8000`
-- Swagger Documentation: `http://localhost:8000/docs`
-
-### 5. Start Next.js Frontend
-```bash
-cd frontend
-npm ci
-npm run build
-npm start
-```
-- Frontend URL: `http://localhost:3000`
-
-### 6. Single-Command Docker Deployment
-```bash
-docker-compose up --build -d
-```
-
----
-
-## Author & License
-
-Developed by **Niraj Kadam** (Computer Science Graduate & CDAC PG-DBDA Scholar).
-
-- **GitHub Profile**: [github.com/Nirrajkadam](https://github.com/Nirrajkadam)
-- **Repository**: [RitaDrishti-AI](https://github.com/Nirrajkadam/RitaDrishti-AI)
-
-Released under the **MIT License**.
+[MIT license](LICENSE) · [Niraj Kadam](https://github.com/Nirrajkadam)

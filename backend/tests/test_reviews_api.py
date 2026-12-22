@@ -98,6 +98,39 @@ async def test_onnx_npu_review_analysis_workflow(client: AsyncClient, auth_heade
     assert comp_resp.status_code == 201
     company_id = comp_resp.json()["company_id"]
 
+    # Exercise ONNX Runtime on a CPU even when the host also has a QNN provider.
+    monkeypatch.setenv("ACCELERATOR", "cpu")
+    payload = {
+        "company_id": company_id,
+        "source": "Integration test",
+        "rating": 4.0,
+        "raw_text": "I tried this product. Contact me at buyer@example.org.",
+    }
+    response = await client.post(
+        "/api/v1/reviews/analyze", json=payload, headers=auth_headers
+    )
+    assert response.status_code == 201
+    review = response.json()["review"]
+    analysis = response.json()["analysis"]
+    expected = "I tried this product. Contact me at [EMAIL REDACTED]."
+    assert review["raw_text"] == review["cleaned_text"] == expected
+    assert analysis["review_id"] == review["review_id"]
+    probability = analysis["fake_probability"]
+    assert 0.0 <= probability <= 1.0
+    assert analysis["is_suspicious"] == (probability >= 0.5)
+    metrics = analysis["feature_metrics"]
+    assert metrics["active_execution_provider"] == "CPUExecutionProvider"
+    assert metrics["npu_accelerated"] is False
+
+    saved = await client.get(
+        f"/api/v1/reviews/{review['review_id']}", headers=auth_headers
+    )
+    assert saved.status_code == 200
+    assert saved.json()["review"]["raw_text"] == expected
+    assert saved.json()["analysis"]["analysis_id"] == analysis["analysis_id"]
+    assert saved.json()["analysis"]["feature_metrics"] == metrics
+
+
 @pytest.mark.asyncio
 async def test_onnx_npu_review_analysis_error_handling(client: AsyncClient, auth_headers: dict, monkeypatch):
     from backend.app.config import settings
