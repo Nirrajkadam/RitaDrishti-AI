@@ -3,5 +3,5 @@
 onnxruntime-qnn ; sys_platform == "win32" and platform_machine == "ARM64"
 onnxruntime ; not (sys_platform == "win32" and platform_machine == "ARM64")
 numpy
-tokenizers        # Rust wheel; if no ARM64 wheel is available, `pip install transformers` (engine falls back)
+tokenizers==0.22.2  # Encoder uses the pre-1.0 token_to_id and padding API.
 scikit-learn      # benchmark accuracy/F1 only

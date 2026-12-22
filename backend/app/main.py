@@ -2,13 +2,15 @@
 RitaDrishti-AI — FastAPI Main Server Entrypoint
 """
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from backend.app.config import settings, validate_production_secrets
-from backend.app.core.database import init_db
+from backend.app.core.database import get_db, init_db
 from backend.app.core.exceptions import RitaDrishtiException
 from backend.app.api.v1.endpoints import (
     auth, companies, reviews, trust, risk, chat, reports, alerts, search
@@ -27,7 +29,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="Enterprise AI-Powered Trust Intelligence Platform",
+    description="Company review analysis, sentiment and risk scores",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
@@ -97,14 +99,10 @@ async def liveness_check():
 
 
 @app.get("/readyz")
-async def readiness_check(request: Request):
+async def readiness_check(db: AsyncSession = Depends(get_db)):
     """Readiness probe checking database connectivity and returning HTTP 200 or 503."""
-    from backend.app.core.database import get_db
-    from sqlalchemy import text
     try:
-        async for db in get_db():
-            await db.execute(text("SELECT 1"))
-            break
+        await db.execute(text("SELECT 1"))
         res = {"status": "ready", "database": "connected"}
         if settings.ENABLE_NPU:
             import os
@@ -115,10 +113,11 @@ async def readiness_check(request: Request):
                 "requested_mode": os.getenv("ACCELERATOR", "auto")
             }
         return res
-    except Exception as e:
+    except Exception:
+        await db.rollback()
         return JSONResponse(
             status_code=503,
-            content={"status": "not_ready", "error": str(e)}
+            content={"status": "not_ready", "error": "Database check failed"}
         )
 
 

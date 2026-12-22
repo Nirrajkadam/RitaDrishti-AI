@@ -222,21 +222,36 @@ def test_extra_agent_and_ml_coverage():
 
 
 @pytest.mark.asyncio
-async def test_healthz_and_readyz_npu_probes(monkeypatch):
-    from httpx import AsyncClient, ASGITransport
-    from backend.app.main import app
+async def test_healthz_and_readyz_npu_probes(client, monkeypatch):
     from backend.app.config import settings
 
     monkeypatch.setattr(settings, "ENABLE_NPU", True)
+    monkeypatch.setenv("ACCELERATOR", "cpu")
+    expected = {
+        "enabled": True,
+        "qnn_available": qnn_available(),
+        "requested_mode": "cpu",
+    }
+    health = await client.get("/healthz")
+    assert health.status_code == 200
+    assert health.json()["npu"] == expected
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        h_res = await ac.get("/healthz")
-        assert h_res.status_code == 200
-        assert "npu" in h_res.json()
+    ready = await client.get("/readyz")
+    assert ready.status_code == 200
+    assert ready.json()["database"] == "connected"
+    assert ready.json()["npu"] == expected
 
-        r_res = await ac.get("/readyz")
-        assert r_res.status_code in (200, 503)
-        assert "npu" in r_res.json()
+
+@pytest.mark.asyncio
+async def test_readyz_database_failure(client, db_session, monkeypatch):
+    async def fail_query(*args, **kwargs):
+        raise RuntimeError("internal connection details")
+
+    monkeypatch.setattr(db_session, "execute", fail_query)
+    response = await client.get("/readyz")
+    assert response.status_code == 503
+    assert response.json()["status"] == "not_ready"
+    assert "internal connection details" not in response.text
 
 
 def test_accelerator_corrupt_file_fallback(tmp_path):
